@@ -287,11 +287,12 @@
   <div class="project-bar">
     <span style="font-size:13px;color:#6b7280">当前项目：</span>
     <select id="projectSelect" onchange="switchProject(this.value)"></select>
-    <button class="small" onclick="createProject()">新建项目</button>
-    <button class="small" onclick="renameProject()">重命名</button>
-    <button class="small danger" onclick="deleteProject()">删除项目</button>
+    <button class="small" id="newProjBtn" onclick="createProject()">新建项目</button>
+    <button class="small" id="renameProjBtn" onclick="renameProject()">重命名</button>
+    <button class="small danger" id="delProjBtn" onclick="deleteProject()">删除项目</button>
+    <button class="small" id="shareBtn" onclick="openShareManager()">共享</button>
   </div>
-  <div class="nav-bar">
+  <div class="nav-bar" id="navBar">
     <button onclick="switchView('schedule')">工作日程</button>
     <button onclick="openAttendance()">考勤表</button>
     <button onclick="openReportManager()">演出报告</button>
@@ -300,7 +301,7 @@
     <button onclick="openTagManager()">组别管理</button>
     <button onclick="switchView('people')">人员管理</button>
   </div>
-  <div class="input-card">
+  <div class="input-card" id="quickInputCard">
     <div class="input-row">
       <input id="quickInput" placeholder="如：明天9:00 除了张三以外的所有演员 到剧院报到" onkeydown="if(event.key==='Enter')parseInput()">
       <button class="primary" onclick="parseInput()">解析</button>
@@ -549,6 +550,21 @@
   <div class="modal-actions"><button onclick="closeCueTable()">关闭</button></div>
 </div></div>
 
+<div class="modal-mask" id="shareModal"><div class="modal" style="max-width:520px">
+  <button class="modal-close-x" onclick="closeShareManager()">×</button>
+  <h3>共享项目</h3>
+  <div style="font-size:12px;color:#6b7280;margin-bottom:8px">选择要共享给对方的分类，每个分类可设"只读"或"可编辑"</div>
+  <div id="shareCategoryList"></div>
+  <div class="row" style="margin-top:10px"><button class="primary" onclick="generateShareLink()">生成分享链接</button></div>
+  <div id="shareLinkBox" style="display:none;margin-top:10px">
+    <div class="row"><input id="shareLinkInput" readonly style="flex:1;padding:8px;border:1px solid #d1d5db;border-radius:6px;font-size:13px"><button class="small" onclick="copyShareLink()">复制链接</button></div>
+    <div style="font-size:12px;color:#6b7280;margin-top:4px">把链接发到对方微信即可。对方点开后先注册/登录，随后自动打开共享内容。</div>
+  </div>
+  <div style="margin-top:14px;font-size:13px;font-weight:600">已有的共享</div>
+  <div id="shareList"></div>
+  <div class="modal-actions"><button onclick="closeShareManager()">关闭</button></div>
+</div></div>
+
 <script>
 const SUPABASE_URL = 'https://gncdwampgssqtfpjrchl.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_0rn9JXaEkZv4cFtu0XIY2w_h9QkSpd5';
@@ -557,6 +573,11 @@ const DEFAULT_TAGS = ['演员', '男演员', '女演员', '技术组', '设计�
 const SITE_URL = 'https://stage-manager-rho.vercel.app/';
 const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 let currentUser = null, projectId = null, projects = [];
+let currentShare = null;
+const SHARE_MODULES = { schedule: '工作日程', attendance: '考勤表', reports: '演出报告', notes: '快速笔记', people: '人员管理', script: '剧本·技术表' };
+function canView(m) { return !currentShare || !!(currentShare.modules && currentShare.modules[m]); }
+function canEdit(m) { return !currentShare || (currentShare.modules && currentShare.modules[m] === 'edit'); }
+function getShareForProject(pid) { const p = projects.find(x => x.id === pid); return (p && p.shared) ? { modules: p.modules || {} } : null; }
 let state = { persons: [], tasks: [], tags: [], tagParents: {}, tagSort: [], tagIdMap: {}, places: [], notes: [], reports: [], script: null };
 let authMode = 'login', currentView = 'today', selectedPerson = null, selectedTagFilter = null;
 let recognition = null, listening = false, openGroups = {}, editingLeave = null, editingWork = null;
@@ -601,25 +622,57 @@ async function onLoggedIn() {
   currentUser = user; document.getElementById('userEmail').textContent = user.email;
   document.getElementById('authView').style.display = 'none'; document.getElementById('appView').style.display = 'block';
   await loadProjects(); await loadAll(); render();
+  await handleShareToken();
 }
 async function loadProjects() {
-  const { data, error } = await sb.from('projects').select('id,name').eq('owner_id', currentUser.id);
+  const { data: ownData, error } = await sb.from('projects').select('id,name').eq('owner_id', currentUser.id);
   if (error) { alert('读取项目失败：' + error.message); return; }
-  projects = data || [];
+  const ownProjects = (ownData || []).map(p => ({ id: p.id, name: p.name, shared: false }));
+  const { data: shares } = await sb.from('shares').select('project_id,modules').eq('claimed_by', currentUser.id);
+  const sharedProjects = [];
+  const shareRows = shares || [];
+  if (shareRows.length) {
+    const ids = Array.from(new Set(shareRows.map(s => s.project_id)));
+    const { data: projs } = await sb.from('projects').select('id,name').in('id', ids);
+    const map = {};
+    (projs || []).forEach(p => map[p.id] = p);
+    shareRows.forEach(s => {
+      const p = map[s.project_id];
+      if (p) sharedProjects.push({ id: p.id, name: p.name + '（共享）', shared: true, modules: s.modules || {} });
+    });
+  }
+  projects = ownProjects.concat(sharedProjects);
   if (!projects.length) {
     const { data: created, error: e2 } = await sb.from('projects').insert({ owner_id: currentUser.id, name: '我的剧组' }).select('id,name').single();
     if (e2) { alert('创建项目失败：' + e2.message); return; }
-    projects = [created];
+    projects = [{ id: created.id, name: created.name, shared: false }];
     await sb.from('tags').insert(DEFAULT_TAGS.map(n => ({ project_id: created.id, name: n, parent: '', sort: 0 })));
   }
   if (!projectId || !projects.some(p => p.id === projectId)) projectId = projects[0].id;
+  currentShare = getShareForProject(projectId);
   renderProjectSelect();
+  renderAccessUI();
 }
 function renderProjectSelect() {
   document.getElementById('projectSelect').innerHTML = projects.map(p => '<option value="' + p.id + '"' + (p.id === projectId ? ' selected' : '') + '>' + escapeHtml(p.name) + '</option>').join('');
 }
+function renderAccessUI() {
+  const bar = document.getElementById('navBar');
+  if (bar) {
+    const items = [['schedule', '工作日程', "switchView('schedule')"], ['attendance', '考勤表', "openAttendance()"], ['reports', '演出报告', "openReportManager()"], ['script', '剧本工作', "switchView('script')"], ['notes', '快速笔记', "openNoteManager()"], ['people', '人员管理', "switchView('people')"]];
+    let html = '';
+    items.forEach(function (it) { if (canView(it[0])) html += '<button onclick="' + it[2] + '">' + it[1] + '</button>'; });
+    if (canView('people')) html += '<button onclick="openTagManager()">组别管理</button>';
+    bar.innerHTML = html;
+  }
+  const qc = document.getElementById('quickInputCard');
+  if (qc) qc.style.display = canEdit('schedule') ? '' : 'none';
+  const own = !currentShare;
+  ['shareBtn', 'newProjBtn', 'renameProjBtn', 'delProjBtn'].forEach(function (id) { const el = document.getElementById(id); if (el) el.style.display = own ? '' : 'none'; });
+}
 async function switchProject(id) {
-  projectId = id; await loadAll(); render();
+  projectId = id; currentShare = getShareForProject(id); await loadAll(); render();
+  renderAccessUI();
   if (currentView === 'people') renderPersonList();
   if (document.getElementById('tagModal').classList.contains('show')) renderTagList();
   if (document.getElementById('noteModal').classList.contains('show')) renderNoteList();
@@ -630,7 +683,7 @@ async function createProject() {
   const { data, error } = await sb.from('projects').insert({ owner_id: currentUser.id, name: name.trim() }).select('id,name').single();
   if (error) { alert('创建失败：' + error.message); return; }
   await sb.from('tags').insert(DEFAULT_TAGS.map(n => ({ project_id: data.id, name: n, parent: '', sort: 0 })));
-  projects.push(data); projectId = data.id; renderProjectSelect(); await loadAll(); render();
+  projects.push({ id: data.id, name: data.name, shared: false }); projectId = data.id; currentShare = null; renderProjectSelect(); renderAccessUI(); await loadAll(); render();
 }
 async function renameProject() {
   const cur = projects.find(p => p.id === projectId);
@@ -1783,10 +1836,11 @@ function scriptSearch(step) {
 function renderScriptView() {
   const s = state.script;
   if (!s) return '<div class="input-card" style="text-align:center;padding:48px 20px"><div style="font-size:15px;color:#374151;margin-bottom:12px">还没有导入剧本</div><button class="primary" onclick="openScriptImport()">导入剧本</button></div>';
-  let html = '<div class="row" style="align-items:center;flex-wrap:wrap"><span style="font-size:15px;font-weight:600">📜 ' + escapeHtml(s.title || '未命名剧本') + '</span><button class="small" onclick="openScriptImport()">重新导入</button><button class="small primary" onclick="saveScriptNow()">保存</button><button class="small" onclick="openCueTable()">技术表</button><button class="small danger" onclick="deleteScript()">删除剧本</button></div>';
+  const canEditScript = canEdit('script');
+  let html = '<div class="row" style="align-items:center;flex-wrap:wrap"><span style="font-size:15px;font-weight:600">📜 ' + escapeHtml(s.title || '未命名剧本') + '</span>' + (canEditScript ? '<button class="small" onclick="openScriptImport()">重新导入</button><button class="small primary" onclick="saveScriptNow()">保存</button>' : '') + '<button class="small" onclick="openCueTable()">技术表</button>' + (canEditScript ? '<button class="small danger" onclick="deleteScript()">删除剧本</button>' : '') + '</div>';
   html += '<div class="row" style="margin-top:6px;font-size:13px;color:#6b7280" id="scriptSummary"></div>';
   html += '<div id="scriptCastPanel"></div>';
-  html += '<div class="script-layout"><div class="script-side"><div id="scriptSceneList"></div></div><div class="script-main"><div id="scriptSceneInfo"></div><div class="row" style="margin-top:8px;align-items:center"><input id="scriptSearch" placeholder="搜索剧本文字…" style="flex:1;padding:7px 10px;border:1px solid #d1d5db;border-radius:6px;font-size:13px" onkeydown="if(event.key===\'Enter\')scriptSearch(1)" oninput="scriptSearch(0)"><button class="small" onclick="scriptSearch(-1)">上一个</button><button class="small" onclick="scriptSearch(1)">下一个</button><span id="scriptSearchLabel" style="font-size:12px;color:#6b7280;min-width:70px"></span></div><div class="row" style="margin-top:8px;align-items:center"><span style="font-size:12px;color:#6b7280">Cue：</span><button class="cue-btn cue-btn-light" onmousedown="event.preventDefault()" onclick="markCue(\'#fef08a\')" title="灯光 Cue">灯光</button><button class="cue-btn cue-btn-sound" onmousedown="event.preventDefault()" onclick="markCue(\'#bfdbfe\')" title="音效 Cue">音效</button><button class="cue-btn cue-btn-change" onmousedown="event.preventDefault()" onclick="markCue(\'#e5e7eb\')" title="装置迁换 Cue">迁换</button><button class="cue-btn cue-btn-quick" onmousedown="event.preventDefault()" onclick="markCue(\'#fbcfe8\')" title="抢装 Cue">抢装</button><button class="cue-btn cue-btn-media" onmousedown="event.preventDefault()" onclick="markCue(\'#ddd6fe\')" title="多媒体 Cue">多媒体</button><button class="cue-btn" onmousedown="event.preventDefault()" onclick="removeCue()" title="还原高亮">还原</button><button class="prop-btn" onmousedown="event.preventDefault()" onclick="markProp()" title="标记道具（绿色字体）">道具</button><button class="costume-btn" onmousedown="event.preventDefault()" onclick="markCostume()" title="标记服装（粉红字体）">服装</button><button class="small" onclick="insertScriptImage()">📷 插图</button></div><div class="row" style="margin-top:8px;align-items:center"><span style="font-size:12px;color:#6b7280">格式：</span><button class="small" onmousedown="event.preventDefault()" onclick="formatUnderline()">U 下划线</button><label style="font-size:12px;color:#6b7280;display:flex;align-items:center;gap:4px;margin-left:4px">颜色 <input type="color" id="formatColor" value="#dc2626" onchange="formatColor(this.value)" style="width:28px;height:26px;border:none;background:none;cursor:pointer"></label><select onchange="formatSize(this.value)" style="padding:5px 8px;border:1px solid #d1d5db;border-radius:6px;font-size:13px;margin-left:4px"><option value="2">小</option><option value="3" selected>正常</option><option value="4">较大</option><option value="5">大</option><option value="6">特大</option></select></div><div id="scriptEditor" class="script-editor" contenteditable="true" spellcheck="false" oninput="onScriptEdit()" onblur="flushScriptSave()" onpaste="handleScriptPaste(event)"></div></div></div>';
+  html += '<div class="script-layout"><div class="script-side"><div id="scriptSceneList"></div></div><div class="script-main"><div id="scriptSceneInfo"></div><div class="row" style="margin-top:8px;align-items:center"><input id="scriptSearch" placeholder="搜索剧本文字…" style="flex:1;padding:7px 10px;border:1px solid #d1d5db;border-radius:6px;font-size:13px" onkeydown="if(event.key===\'Enter\')scriptSearch(1)" oninput="scriptSearch(0)"><button class="small" onclick="scriptSearch(-1)">上一个</button><button class="small" onclick="scriptSearch(1)">下一个</button><span id="scriptSearchLabel" style="font-size:12px;color:#6b7280;min-width:70px"></span></div>' + (canEditScript ? '<div class="row" style="margin-top:8px;align-items:center"><span style="font-size:12px;color:#6b7280">Cue：</span><button class="cue-btn cue-btn-light" onmousedown="event.preventDefault()" onclick="markCue(\'#fef08a\')" title="灯光 Cue">灯光</button><button class="cue-btn cue-btn-sound" onmousedown="event.preventDefault()" onclick="markCue(\'#bfdbfe\')" title="音效 Cue">音效</button><button class="cue-btn cue-btn-change" onmousedown="event.preventDefault()" onclick="markCue(\'#e5e7eb\')" title="装置迁换 Cue">迁换</button><button class="cue-btn cue-btn-quick" onmousedown="event.preventDefault()" onclick="markCue(\'#fbcfe8\')" title="抢装 Cue">抢装</button><button class="cue-btn cue-btn-media" onmousedown="event.preventDefault()" onclick="markCue(\'#ddd6fe\')" title="多媒体 Cue">多媒体</button><button class="cue-btn" onmousedown="event.preventDefault()" onclick="removeCue()" title="还原高亮">还原</button><button class="prop-btn" onmousedown="event.preventDefault()" onclick="markProp()" title="标记道具（绿色字体）">道具</button><button class="costume-btn" onmousedown="event.preventDefault()" onclick="markCostume()" title="标记服装（粉红字体）">服装</button><button class="small" onclick="insertScriptImage()">📷 插图</button></div><div class="row" style="margin-top:8px;align-items:center"><span style="font-size:12px;color:#6b7280">格式：</span><button class="small" onmousedown="event.preventDefault()" onclick="formatUnderline()">U 下划线</button><label style="font-size:12px;color:#6b7280;display:flex;align-items:center;gap:4px;margin-left:4px">颜色 <input type="color" id="formatColor" value="#dc2626" onchange="formatColor(this.value)" style="width:28px;height:26px;border:none;background:none;cursor:pointer"></label><select onchange="formatSize(this.value)" style="padding:5px 8px;border:1px solid #d1d5db;border-radius:6px;font-size:13px;margin-left:4px"><option value="2">小</option><option value="3" selected>正常</option><option value="4">较大</option><option value="5">大</option><option value="6">特大</option></select></div>' : '') + '<div id="scriptEditor" class="script-editor" contenteditable="' + (canEditScript ? 'true' : 'false') + '" spellcheck="false" oninput="onScriptEdit()" onblur="flushScriptSave()" onpaste="handleScriptPaste(event)"></div></div></div>';
   return html;
 }
 let scriptSaveTimer = null;
@@ -2305,6 +2359,70 @@ function renderCueTable() {
 }
 function copyCueTable() { if (!cueTableRows.length) { alert('没有可复制的内容'); return; } clipboardCopy(rowsToTSV(cueTableRows)); }
 function exportCueTable() { if (!cueTableRows.length) { alert('没有可导出的内容'); return; } downloadTextFile('技术表_' + todayStr() + '.csv', rowsToCSV(cueTableRows), 'text/csv;charset=utf-8'); }
+
+function openShareManager() { document.getElementById('shareModal').classList.add('show'); renderShareManager(); }
+function closeShareManager() { document.getElementById('shareModal').classList.remove('show'); }
+function renderShareManager() {
+  const catEl = document.getElementById('shareCategoryList');
+  let html = '';
+  Object.keys(SHARE_MODULES).forEach(function (k) {
+    html += '<div class="row" style="align-items:center;justify-content:space-between;margin-bottom:6px"><span style="font-size:13px;flex:0 0 90px">' + SHARE_MODULES[k] + '</span><select id="shareSel_' + k + '" style="flex:1;padding:5px 8px;border:1px solid #d1d5db;border-radius:6px;font-size:13px"><option value="">不共享</option><option value="read">只读</option><option value="edit">可编辑</option></select></div>';
+  });
+  catEl.innerHTML = html;
+  document.getElementById('shareLinkBox').style.display = 'none';
+  document.getElementById('shareLinkInput').value = '';
+  loadShareList();
+}
+async function loadShareList() {
+  const el = document.getElementById('shareList'); if (!el) return;
+  const { data } = await sb.from('shares').select('id,modules,created_at').eq('project_id', projectId);
+  const list = data || [];
+  if (!list.length) { el.innerHTML = '<div style="font-size:12px;color:#9ca3af;padding:4px 0">还没有共享</div>'; return; }
+  el.innerHTML = list.map(function (s) {
+    const mods = Object.keys(s.modules || {}).map(function (k) { return SHARE_MODULES[k] + (s.modules[k] === 'edit' ? '(编辑)' : '(只读)'); }).join('、');
+    return '<div class="row" style="align-items:center;justify-content:space-between;padding:4px 0"><span style="font-size:12px;color:#6b7280;flex:1">' + escapeHtml(mods || '（无）') + '</span><button class="small danger" onclick="deleteShare(\'' + s.id + '\')">删除</button></div>';
+  }).join('');
+}
+function genToken() { return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10); }
+async function generateShareLink() {
+  const modules = {};
+  Object.keys(SHARE_MODULES).forEach(function (k) { const v = document.getElementById('shareSel_' + k).value; if (v) modules[k] = v; });
+  if (!Object.keys(modules).length) { alert('请至少选择一个要共享的分类'); return; }
+  const token = genToken();
+  const { error } = await sb.from('shares').insert({ project_id: projectId, token: token, modules: modules, created_by: currentUser.id });
+  if (error) { alert('生成失败：' + error.message); return; }
+  document.getElementById('shareLinkInput').value = location.href.split('?')[0] + '?share=' + token;
+  document.getElementById('shareLinkBox').style.display = 'block';
+  loadShareList();
+}
+function copyShareLink() { const v = document.getElementById('shareLinkInput').value; if (v) clipboardCopy(v); }
+async function deleteShare(id) {
+  if (!confirm('删除这个共享链接？（对方将无法再访问）')) return;
+  const { error } = await sb.from('shares').delete().eq('id', id);
+  if (error) { alert('删除失败：' + error.message); return; }
+  loadShareList();
+}
+function getShareTokenFromUrl() {
+  const m = (window.location.search || '').match(/[?&]share=([^&]+)/);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+async function handleShareToken() {
+  const token = getShareTokenFromUrl();
+  if (!token || !currentUser) return;
+  const { data, error } = await sb.from('shares').select('*').eq('token', token).maybeSingle();
+  if (error) return;
+  if (!data) { alert('分享链接无效'); return; }
+  if (data.claimed_by && data.claimed_by !== currentUser.id) { alert('这个分享链接已被其他人使用'); return; }
+  if (!data.claimed_by) { await sb.from('shares').update({ claimed_by: currentUser.id }).eq('id', data.id); }
+  await loadProjects();
+  if (!projects.some(function (p) { return p.id === data.project_id; })) { alert('共享内容不存在'); return; }
+  projectId = data.project_id;
+  currentShare = getShareForProject(projectId);
+  renderProjectSelect();
+  renderAccessUI();
+  await loadAll();
+  render();
+}
 
 function showResetForm() { const card = document.querySelector('.auth-card'); card.innerHTML = '<h2>设置新密码</h2><input id="newPassword" type="password" placeholder="新密码（至少6位）"><button class="primary" onclick="doUpdatePassword()">保存新密码</button><div class="switch" style="color:#b91c1c;margin-top:8px" id="resetMsg"></div>'; }
 async function doUpdatePassword() { const pw = document.getElementById('newPassword').value; const msg = document.getElementById('resetMsg'); msg.textContent = ''; if (!pw || pw.length < 6) { msg.textContent = '密码至少6位'; return; } const { error } = await sb.auth.updateUser({ password: pw }); if (error) { msg.textContent = error.message; return; } msg.style.color = '#065f46'; msg.textContent = '密码已更新，请重新登录'; setTimeout(() => location.reload(), 1200); }
