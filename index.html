@@ -293,13 +293,13 @@
     <button class="small" id="shareBtn" onclick="openShareManager()">共享</button>
   </div>
   <div class="nav-bar" id="navBar">
-    <button onclick="switchView('schedule')">工作日程</button>
-    <button onclick="openAttendance()">考勤表</button>
-    <button onclick="openReportManager()">演出报告</button>
-    <button onclick="switchView('script')">剧本工作</button>
-    <button onclick="openNoteManager()">快速笔记</button>
-    <button onclick="openTagManager()">组别管理</button>
     <button onclick="switchView('people')">人员管理</button>
+    <button onclick="openTagManager()">组别管理</button>
+    <button onclick="openAttendance()">考勤表</button>
+    <button onclick="switchView('schedule')">工作日程</button>
+    <button onclick="switchView('script')">剧本工作</button>
+    <button onclick="openReportManager()">演出报告</button>
+    <button onclick="openNoteManager()">快速笔记</button>
   </div>
   <div class="input-card" id="quickInputCard">
     <div class="input-row">
@@ -492,6 +492,13 @@
     <button class="small" onclick="workCalQuick()">本月全选</button>
     <button class="small" onclick="workCalClear()">清除全部</button>
   </div>
+  <div class="row" style="margin-top:8px;align-items:center;gap:4px;flex-wrap:wrap">
+    <span style="font-size:12px;color:#6b7280">区间：</span>
+    <input type="date" id="workCalRangeStart" style="font-size:12px;padding:3px">
+    <span style="font-size:12px;color:#6b7280">至</span>
+    <input type="date" id="workCalRangeEnd" style="font-size:12px;padding:3px">
+    <button class="small" onclick="workCalAddRange()">添加这段日期</button>
+  </div>
   <div class="modal-actions">
     <button class="primary" onclick="saveWorkCalendar()">确定</button>
     <button onclick="closeWorkCalendar()">取消</button>
@@ -659,10 +666,9 @@ function renderProjectSelect() {
 function renderAccessUI() {
   const bar = document.getElementById('navBar');
   if (bar) {
-    const items = [['schedule', '工作日程', "switchView('schedule')"], ['attendance', '考勤表', "openAttendance()"], ['reports', '演出报告', "openReportManager()"], ['script', '剧本工作', "switchView('script')"], ['notes', '快速笔记', "openNoteManager()"], ['people', '人员管理', "switchView('people')"]];
+    const items = [['people', '人员管理', "switchView('people')", 'people'], ['people', '组别管理', "openTagManager()", 'people'], ['attendance', '考勤表', "openAttendance()", 'attendance'], ['schedule', '工作日程', "switchView('schedule')", 'schedule'], ['script', '剧本工作', "switchView('script')", 'script'], ['reports', '演出报告', "openReportManager()", 'reports'], ['notes', '快速笔记', "openNoteManager()", 'notes']];
     let html = '';
-    items.forEach(function (it) { if (canView(it[0])) html += '<button onclick="' + it[2] + '">' + it[1] + '</button>'; });
-    if (canView('people')) html += '<button onclick="openTagManager()">组别管理</button>';
+    items.forEach(function (it) { if (canView(it[3])) html += '<button onclick="' + it[2] + '">' + it[1] + '</button>'; });
     bar.innerHTML = html;
   }
   const qc = document.getElementById('quickInputCard');
@@ -1387,7 +1393,7 @@ function renderReportList() {
   }).join('');
 }
 
-let workCalPersonId = null, workCalYear = null, workCalMonth = null, workCalSelected = new Set();
+let workCalPersonId = null, workCalYear = null, workCalMonth = null, workCalSelected = new Set(), workCalRangeAnchor = null;
 function openWorkCalendar(pid) {
   const p = personById(pid); if (!p) return;
   workCalPersonId = pid; workCalSelected = new Set();
@@ -1401,7 +1407,8 @@ function openWorkCalendar(pid) {
 function closeWorkCalendar() { document.getElementById('workCalendarModal').classList.remove('show'); workCalPersonId = null; }
 function workCalPrevMonth() { workCalMonth--; if (workCalMonth < 0) { workCalMonth = 11; workCalYear--; } renderWorkCalendar(); }
 function workCalNextMonth() { workCalMonth++; if (workCalMonth > 11) { workCalMonth = 0; workCalYear++; } renderWorkCalendar(); }
-function workCalToggle(dateStr) { if (workCalSelected.has(dateStr)) workCalSelected.delete(dateStr); else workCalSelected.add(dateStr); renderWorkCalendar(); }
+function workCalToggle(dateStr, evt) { if (evt && evt.shiftKey && workCalRangeAnchor) { const a = workCalRangeAnchor; const s = a < dateStr ? a : dateStr; const e = a < dateStr ? dateStr : a; let d = new Date(s + 'T00:00:00'); const end = new Date(e + 'T00:00:00'); while (d <= end) { workCalSelected.add(fmtDate(d)); d = new Date(d.getTime() + 86400000); } } else { if (workCalSelected.has(dateStr)) workCalSelected.delete(dateStr); else workCalSelected.add(dateStr); workCalRangeAnchor = dateStr; } renderWorkCalendar(); }
+function workCalAddRange() { const s = document.getElementById('workCalRangeStart').value; const e = document.getElementById('workCalRangeEnd').value; if (!s || !e) { alert('请选择起止日期'); return; } if (s > e) { alert('开始日期不能晚于结束日期'); return; } let d = new Date(s + 'T00:00:00'); const end = new Date(e + 'T00:00:00'); while (d <= end) { workCalSelected.add(fmtDate(d)); d = new Date(d.getTime() + 86400000); } renderWorkCalendar(); }
 function workCalClear() { workCalSelected.clear(); renderWorkCalendar(); }
 function workCalQuick() { const days = new Date(workCalYear, workCalMonth + 1, 0).getDate(); for (let d = 1; d <= days; d++) workCalSelected.add(workCalYear + '-' + pad(workCalMonth + 1) + '-' + pad(d)); renderWorkCalendar(); }
 function renderWorkCalendar() {
@@ -1415,7 +1422,7 @@ function renderWorkCalendar() {
   for (let d = 1; d <= daysInMonth; d++) {
     const ds = workCalYear + '-' + pad(workCalMonth + 1) + '-' + pad(d);
     const sel = workCalSelected.has(ds);
-    html += '<div class="work-cal-cell' + (sel ? ' selected' : '') + (ds === today ? ' today' : '') + '" onclick="workCalToggle(\'' + ds + '\')">' + d + '</div>';
+    html += '<div class="work-cal-cell' + (sel ? ' selected' : '') + (ds === today ? ' today' : '') + '" onclick="workCalToggle(\'' + ds + '\', event)">' + d + '</div>';
   }
   html += '</div>';
   document.getElementById('workCalGrid').innerHTML = html;
@@ -2384,14 +2391,30 @@ async function loadShareList() {
   }).join('');
 }
 function genToken() { return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10); }
+function getSiteUrl() {
+  let url = null;
+  try { url = localStorage.getItem('stageSiteUrl'); } catch (e) {}
+  if (url) return url;
+  if (location.protocol !== 'file:') {
+    url = location.href.split('?')[0].split('#')[0];
+  } else {
+    url = prompt('请填写你的线上网址（GitHub Pages 地址），用于生成分享链接：\n例如 https://用户名.github.io/stage-manager/');
+    if (!url) return null;
+    url = url.trim();
+  }
+  try { localStorage.setItem('stageSiteUrl', url); } catch (e) {}
+  return url;
+}
 async function generateShareLink() {
   const modules = {};
   Object.keys(SHARE_MODULES).forEach(function (k) { const v = document.getElementById('shareSel_' + k).value; if (v) modules[k] = v; });
   if (!Object.keys(modules).length) { alert('请至少选择一个要共享的分类'); return; }
+  const base = getSiteUrl();
+  if (!base) return;
   const token = genToken();
   const { error } = await sb.from('shares').insert({ project_id: projectId, token: token, modules: modules, created_by: currentUser.id });
   if (error) { alert('生成失败：' + error.message); return; }
-  document.getElementById('shareLinkInput').value = location.href.split('?')[0] + '?share=' + token;
+  document.getElementById('shareLinkInput').value = base.replace(/\/+$/, '') + '/?share=' + token;
   document.getElementById('shareLinkBox').style.display = 'block';
   loadShareList();
 }
